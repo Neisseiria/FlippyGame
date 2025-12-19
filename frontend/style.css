@@ -1,0 +1,194 @@
+/* -------------------------
+   RESET LÉGER
+------------------------- */
+* {
+  box-sizing: border-box;
+}
+
+html, body {
+  margin: 0;
+  padding: 0;
+}
+
+/* -------------------------
+   BASE
+------------------------- */
+body {
+  font-family: system-ui, -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif;
+  background: linear-gradient(135deg, #0f172a, #020617);
+  color: #e5e7eb;
+  min-height: 100vh;
+}
+
+/* -------------------------
+   LAYOUT
+------------------------- */
+body > h1 {
+  text-align: center;
+  margin-top: 24px;
+  font-size: 2rem;
+  letter-spacing: 0.5px;
+}
+
+body > p {
+  text-align: center;
+  max-width: 700px;
+  margin: 0 auto 24px;
+  color: #cbd5f5;
+}
+
+.box {
+  background: rgba(255, 255, 255, 0.06);
+  border: 1px solid rgba(255, 255, 255, 0.12);
+  border-radius: 16px;
+  padding: 16px;
+  margin: 16px auto;
+  backdrop-filter: blur(6px);
+  box-shadow: 0 10px 30px rgba(0, 0, 0, 0.35);
+}
+
+hr {
+  border: none;
+  border-top: 1px solid rgba(255, 255, 255, 0.12);
+  margin: 16px 0;
+}
+
+/* -------------------------
+   TEXTES
+------------------------- */
+h2, h3 {
+  margin-top: 0;
+  color: #f8fafc;
+}
+
+.muted {
+  color: #94a3b8;
+  font-size: 0.9rem;
+}
+
+.good {
+  color: #22c55e;
+}
+
+.bad {
+  color: #ef4444;
+}
+
+/* -------------------------
+   INPUTS & BOUTONS
+------------------------- */
+input {
+  background: rgba(255, 255, 255, 0.08);
+  border: 1px solid rgba(255, 255, 255, 0.2);
+  border-radius: 10px;
+  padding: 10px 12px;
+  color: #f8fafc;
+  outline: none;
+}
+
+input::placeholder {
+  color: #94a3b8;
+}
+
+input:focus {
+  border-color: #818cf8;
+  box-shadow: 0 0 0 2px rgba(129, 140, 248, 0.25);
+}
+
+button {
+  background: linear-gradient(135deg, #6366f1, #818cf8);
+  border: none;
+  border-radius: 12px;
+  padding: 10px 14px;
+  color: white;
+  font-weight: 600;
+  cursor: pointer;
+  transition: transform 0.15s ease, box-shadow 0.15s ease, opacity 0.15s ease;
+  box-shadow: 0 6px 16px rgba(99, 102, 241, 0.4);
+}
+
+button:hover {
+  transform: translateY(-1px);
+  box-shadow: 0 10px 24px rgba(99, 102, 241, 0.6);
+}
+
+button:active {
+  transform: translateY(0);
+  opacity: 0.9;
+}
+
+button:disabled {
+  opacity: 0.4;
+  cursor: not-allowed;
+  box-shadow: none;
+}
+
+/* -------------------------
+   ROWS
+------------------------- */
+.row {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 10px;
+  align-items: center;
+  margin-bottom: 8px;
+}
+
+/* -------------------------
+   LISTES
+------------------------- */
+ul {
+  padding-left: 18px;
+}
+
+li {
+  margin-bottom: 6px;
+}
+
+/* -------------------------
+   AUDIO
+------------------------- */
+audio {
+  width: 100%;
+  margin-top: 6px;
+  filter: drop-shadow(0 4px 8px rgba(0,0,0,0.4));
+}
+
+/* -------------------------
+   GAME SECTIONS
+------------------------- */
+#game {
+  animation: fadeIn 0.3s ease-out;
+}
+
+@keyframes fadeIn {
+  from {
+    opacity: 0;
+    transform: translateY(6px);
+  }
+  to {
+    opacity: 1;
+    transform: translateY(0);
+  }
+}
+
+/* -------------------------
+   RESPONSIVE (PC pourri friendly)
+------------------------- */
+@media (max-width: 600px) {
+  body {
+    padding: 0 10px;
+  }
+
+  h1 {
+    font-size: 1.6rem;
+  }
+
+  button {
+    width: 100%;
+  }
+
+  input {
+    width: 100%;
+  }
+}
