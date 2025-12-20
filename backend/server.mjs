@@ -5,11 +5,13 @@ import { nanoid } from "nanoid";
 
 const app = express();
 
-// ✅ Mets l’URL de ton front quand tu l’auras (sinon "*" pour aller vite)
 app.use(cors({ origin: "*" }));
 app.use(express.json());
 
-const upload = multer({ storage: multer.memoryStorage(), limits: { fileSize: 6 * 1024 * 1024 } });
+const upload = multer({
+  storage: multer.memoryStorage(),
+  limits: { fileSize: 6 * 1024 * 1024 },
+});
 
 // Rooms en mémoire (prototype)
 // rooms.get(roomId) = { createdAt, phase, seedPlayerId, players: [{id,name}], audios: Map(playerId-> {mime, buffer}) }
@@ -18,7 +20,8 @@ const rooms = new Map();
 function cleanOldRooms() {
   const now = Date.now();
   for (const [roomId, room] of rooms) {
-    if (now - room.createdAt > 2 * 60 * 60 * 1000) { // 2h
+    if (now - room.createdAt > 2 * 60 * 60 * 1000) {
+      // 2h
       rooms.delete(roomId);
     }
   }
@@ -31,7 +34,7 @@ function safeRoom(room) {
     phase: room.phase,
     seedPlayerId: room.seedPlayerId,
     players: room.players,
-    audioPlayers: Array.from(room.audios.keys())
+    audioPlayers: Array.from(room.audios.keys()),
   };
 }
 
@@ -41,10 +44,10 @@ app.post("/room", (req, res) => {
   const roomId = nanoid(6).toUpperCase();
   const room = {
     createdAt: Date.now(),
-    phase: "lobby",           // lobby -> seed -> mimic -> results
+    phase: "lobby", // lobby -> seed -> mimic -> results
     seedPlayerId: null,
     players: [],
-    audios: new Map()
+    audios: new Map(),
   };
   rooms.set(roomId, room);
   res.json({ roomId, room: safeRoom(room) });
@@ -59,7 +62,7 @@ app.post("/room/:roomId/join", (req, res) => {
   if (!name || !playerId) return res.status(400).json({ error: "Missing name/playerId" });
 
   // évite doublons
-  if (!room.players.find(p => p.id === playerId)) {
+  if (!room.players.find((p) => p.id === playerId)) {
     if (room.players.length >= 4) return res.status(400).json({ error: "Room full (max 4)" });
     room.players.push({ id: playerId, name: String(name).slice(0, 20) });
   }
@@ -89,29 +92,39 @@ app.post("/room/:roomId/audio", upload.single("audio"), (req, res) => {
   if (!playerId) return res.status(400).json({ error: "Missing playerId" });
   if (!req.file) return res.status(400).json({ error: "Missing audio file" });
 
-  const isPlayer = room.players.some(p => p.id === playerId);
+  const isPlayer = room.players.some((p) => p.id === playerId);
   if (!isPlayer) return res.status(403).json({ error: "Not in room" });
 
+  // ✅ Remplace l'audio précédent si le joueur ré-uploade (ça permet recommencer)
   room.audios.set(playerId, { mime: req.file.mimetype, buffer: req.file.buffer });
 
   // Logique de phase ultra simple :
   // - Seed: on attend audio du seedPlayerId
-  // - Mimic: on attend audio de tous les autres joueurs
-  // - Results: quand tout le monde a upload
+  // - Mimic: on attend audio de tous les autres joueurs (pas le seed)
+  // - Results: quand tout le monde nécessaire a upload
   if (room.phase === "seed") {
     if (room.audios.has(room.seedPlayerId)) {
       room.phase = "mimic";
     }
   }
+
   if (room.phase === "mimic") {
-    const allHaveAudio = room.players.every(p => room.audios.has(p.id));
-    if (allHaveAudio) room.phase = "results";
+    const seedId = room.seedPlayerId;
+
+    // ✅ On n'exige pas une "tentative" du seed en mimic
+    const nonSeedPlayers = room.players.filter((p) => p.id !== seedId);
+
+    // Cas sécurité: si pas de non-seed (ex: room bizarre), on bloque pas
+    const allNonSeedHaveAudio =
+      nonSeedPlayers.length === 0 || nonSeedPlayers.every((p) => room.audios.has(p.id));
+
+    if (allNonSeedHaveAudio) room.phase = "results";
   }
 
   res.json({
     ok: true,
     audioUrl: `/room/${roomId}/audio/${playerId}`,
-    room: safeRoom(room)
+    room: safeRoom(room),
   });
 });
 
