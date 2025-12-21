@@ -123,6 +123,27 @@ button:disabled {
   box-shadow: none;
 }
 
+/* Play buttons inside results */
+.playBtn {
+  background: linear-gradient(90deg,#06b6d4,#3b82f6);
+  padding: 8px 12px;
+  border-radius: 999px;
+  font-weight: 700;
+  box-shadow: 0 6px 18px rgba(59,130,246,0.25);
+  border: none;
+  color: white;
+}
+.playBtn.playing {
+  animation: pulse 1s infinite;
+  box-shadow: 0 10px 30px rgba(59,130,246,0.5);
+}
+
+@keyframes pulse {
+  0% { transform: scale(1); }
+  50% { transform: scale(1.03); }
+  100% { transform: scale(1); }
+}
+
 /* -------------------------
    ROWS
 ------------------------- */

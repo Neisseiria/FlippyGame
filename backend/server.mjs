@@ -103,9 +103,23 @@ app.get("/room/:roomId/audio/:playerId", (req, res) => {
 
 app.post("/room/:roomId/reset", (req, res) => {
   const room = rooms.get(req.params.roomId);
-  room.phase = "lobby";
-  room.seedPlayerId = null;
+  if (!room) return res.status(404).json({ error: "Room not found" });
+
+  // clear all audios
   room.audios.clear();
+
+  if (!room.players || room.players.length === 0) {
+    // no players -> go to lobby
+    room.phase = "lobby";
+    room.seedPlayerId = null;
+  } else {
+    // rotate seed player so it's not always the same qui commence
+    const idx = room.players.findIndex((p) => p.id === room.seedPlayerId);
+    const nextIdx = idx === -1 ? 0 : (idx + 1) % room.players.length;
+    room.seedPlayerId = room.players[nextIdx].id;
+    room.phase = "seed";
+  }
+
   res.json({ room: safeRoom(room) });
 });
 

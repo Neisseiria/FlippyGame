@@ -9,6 +9,11 @@ let currentRoomId = null;
 let pollTimer = null;
 let lastRoom = null;
 
+// cache key for results rendering to avoid re-creating audio elements repeatedly (fix blinking)
+let lastResultsKey = null;
+// currently playing Audio instance (to avoid overlapping and manage UI)
+let currentPlayingAudio = null;
+
 // pending blobs (preview avant envoi)
 let pendingSeedBlob = null;
 let pendingMineBlob = null;
@@ -289,6 +294,15 @@ function renderResults(room) {
   const base = apiBase();
   const seedId = room.seedPlayerId;
 
+  // évite le re-render si rien n'a changé (fix clignotement de la barre de lecture)
+  const key = JSON.stringify({
+    seedPlayerId: room.seedPlayerId,
+    players: room.players.map((p) => p.id),
+    audioPlayers: (room.audioPlayers || []).slice().sort(),
+  });
+  if (lastResultsKey === key) return;
+  lastResultsKey = key;
+
   if (!seedId) {
     $("results").innerHTML = `<div class="muted">Seed introuvable…</div>`;
     return;
@@ -328,9 +342,26 @@ function renderResults(room) {
     btn.addEventListener("click", async () => {
       const url = btn.getAttribute("data-url");
       const mode = btn.getAttribute("data-mode");
+
+      // stop previous audio if any
       try {
+        if (currentPlayingAudio && !currentPlayingAudio.paused) {
+          currentPlayingAudio.pause();
+          currentPlayingAudio.currentTime = 0;
+        }
+      } catch {}
+
+      // remove playing classes
+      document.querySelectorAll('.playBtn.playing').forEach(b => b.classList.remove('playing'));
+
+      try {
+        btn.disabled = true;
         if (mode === "normal") {
           const a = new Audio(url);
+          currentPlayingAudio = a;
+          btn.classList.add('playing');
+          a.addEventListener('ended', () => btn.classList.remove('playing'));
+          a.addEventListener('pause', () => btn.classList.remove('playing'));
           await a.play();
           setStatus("Lecture tentative ✅");
         } else {
@@ -338,11 +369,17 @@ function renderResults(room) {
           const ab = await fetchArrayBuffer(url);
           const blob = await reverseAudioToBlob(ab);
           const a = new Audio(URL.createObjectURL(blob));
+          currentPlayingAudio = a;
+          btn.classList.add('playing');
+          a.addEventListener('ended', () => btn.classList.remove('playing'));
+          a.addEventListener('pause', () => btn.classList.remove('playing'));
           await a.play();
           setStatus("Lecture reverse ✅");
         }
       } catch (e) {
         setStatus("Erreur lecture: " + e.message, false);
+      } finally {
+        btn.disabled = false;
       }
     });
   });
@@ -417,6 +454,13 @@ function renderRoom(room) {
   // ✅ IMPORTANT: render results
   if (room.phase === "results") {
     renderResults(room);
+  } else {
+    // leaving results: clear cache to allow fresh rendering later and stop any playing audio
+    lastResultsKey = null;
+    if (currentPlayingAudio && !currentPlayingAudio.paused) {
+      try { currentPlayingAudio.pause(); } catch {}
+    }
+    currentPlayingAudio = null;
   }
 }
 
@@ -514,6 +558,29 @@ $("joinRoom").onclick = async () => {
     await joinRoom(roomId);
   } catch (e) {
     setStatus("Join error: " + e.message, false);
+  }
+};
+
+// Copier le code de la room (si `roomId` vide, copie `currentRoomId`)
+$("copyRoom").onclick = async () => {
+  const code = $("roomId").value.trim() || currentRoomId;
+  if (!code) return setStatus("Aucun code à copier", false);
+  try {
+    await navigator.clipboard.writeText(code);
+    setStatus("Code copié ✅");
+  } catch (e) {
+    setStatus("Impossible de copier: " + e.message, false);
+  }
+};
+
+// Coller depuis le presse-papiers
+$("pasteRoom").onclick = async () => {
+  try {
+    const txt = await navigator.clipboard.readText();
+    $("roomId").value = (txt || "").trim().toUpperCase();
+    setStatus("Collé depuis le presse-papiers");
+  } catch (e) {
+    setStatus("Impossible de coller: permission ?", false);
   }
 };
 
