@@ -1,10 +1,10 @@
 const $ = (id) => document.getElementById(id);
 
-// --- ID joueur (stable)
+// -------------------- Player identity --------------------
 const playerId = localStorage.getItem("flippy_playerId") || crypto.randomUUID();
 localStorage.setItem("flippy_playerId", playerId);
 
-// --- state
+// -------------------- Global state --------------------
 let currentRoomId = null;
 let pollTimer = null;
 let lastRoom = null;
@@ -23,7 +23,7 @@ let recAutoStopTimeout = null;
 let recMode = null; // "seed" | "mine"
 let isRecording = false;
 
-// ---------- helpers ----------
+// -------------------- Helpers --------------------
 function setStatus(msg, ok = true) {
   const el = $("status");
   if (!el) return;
@@ -37,7 +37,7 @@ function apiBase() {
 }
 
 function setApi(url) {
-  localStorage.setItem("flippy_api", url.trim().replace(/\/+$/, ""));
+  localStorage.setItem("flippy_api", String(url || "").trim().replace(/\/+$/, ""));
 }
 
 function getName() {
@@ -69,9 +69,18 @@ async function pingApi() {
   return txt || "OK";
 }
 
+function escapeHtml(s) {
+  return String(s || "")
+    .replaceAll("&", "&amp;")
+    .replaceAll("<", "&lt;")
+    .replaceAll(">", "&gt;")
+    .replaceAll('"', "&quot;")
+    .replaceAll("'", "&#039;");
+}
+
 function attachAudio(el, blobOrUrl, label = "Audio") {
   const url = typeof blobOrUrl === "string" ? blobOrUrl : URL.createObjectURL(blobOrUrl);
-  el.innerHTML = `<div class="muted">${label}</div><audio controls src="${url}"></audio>`;
+  el.innerHTML = `<div class="muted">${label}</div><audio controls src="${url}" style="width:100%"></audio>`;
 }
 
 async function uploadAudio(roomId, blob) {
@@ -92,7 +101,7 @@ function seedServerUrl(room) {
   return `${base}/room/${currentRoomId}/audio/${room.seedPlayerId}`;
 }
 
-// ---------- reverse audio (seed reversed) ----------
+// -------------------- Reverse audio helpers --------------------
 async function fetchArrayBuffer(url) {
   const res = await fetch(url);
   if (!res.ok) throw new Error("Fetch audio failed");
@@ -151,7 +160,7 @@ async function reverseAudioToBlob(arrayBuffer) {
   return audioBufferToWavBlob(audioBuffer);
 }
 
-// ---------- recording ----------
+// -------------------- Recording --------------------
 function setRecordUi(mode, recording) {
   if (mode === "seed") {
     $("recSeed").disabled = recording;
@@ -179,7 +188,6 @@ function clearTimers() {
 }
 
 function cleanupRecorderOnly() {
-  // ne touche pas aux pending blobs
   try {
     if (recStream) recStream.getTracks().forEach((t) => t.stop());
   } catch {}
@@ -192,9 +200,9 @@ function cleanupRecorderOnly() {
 }
 
 async function startRecording(mode) {
-  if (isRecording) return; // évite double start
+  if (isRecording) return;
 
-  // reset UI preview du mode
+  // clear previews for that mode
   if (mode === "seed") {
     pendingSeedBlob = null;
     $("seedControls").style.display = "none";
@@ -224,7 +232,6 @@ async function startRecording(mode) {
   };
 
   recMediaRecorder.onstop = () => {
-    // IMPORTANT: stop = async, on termine ici
     const blob = new Blob(recChunks, { type: "audio/webm" });
 
     if (mode === "seed") {
@@ -244,7 +251,6 @@ async function startRecording(mode) {
     cleanupRecorderOnly();
   };
 
-  // UI + timer
   setRecordUi(mode, true);
   recStartTs = Date.now();
   setCountdown(mode, "🎙️ 0.0s");
@@ -257,7 +263,6 @@ async function startRecording(mode) {
 
   recMediaRecorder.start();
 
-  // auto stop à 5s
   recAutoStopTimeout = setTimeout(() => {
     try {
       if (recMediaRecorder && recMediaRecorder.state !== "inactive") recMediaRecorder.stop();
@@ -266,7 +271,6 @@ async function startRecording(mode) {
 }
 
 function stopRecording(mode) {
-  // si polling/render a changé l'UI, on se base sur l'état interne
   if (!isRecording || !recMediaRecorder) return;
   if (recMode !== mode) return;
 
@@ -280,7 +284,70 @@ function stopRecording(mode) {
   }
 }
 
-// ---------- render ----------
+// -------------------- Render --------------------
+function renderResults(room) {
+  const base = apiBase();
+  const seedId = room.seedPlayerId;
+
+  if (!seedId) {
+    $("results").innerHTML = `<div class="muted">Seed introuvable…</div>`;
+    return;
+  }
+
+  const seedUrl = `${base}/room/${currentRoomId}/audio/${seedId}`;
+
+  let html = `
+    <div class="box">
+      <b>Seed (original)</b>
+      <div class="muted" style="margin-top:6px;">Référence.</div>
+      <audio controls src="${seedUrl}" style="width:100%;"></audio>
+    </div>
+  `;
+
+  for (const p of room.players) {
+    if (p.id === seedId) continue;
+
+    const url = `${base}/room/${currentRoomId}/audio/${p.id}`;
+    const safeName = escapeHtml(p.name || "Joueur");
+
+    html += `
+      <div class="box">
+        <b>${safeName}</b>
+        <div class="row" style="margin-top:8px;">
+          <button class="playBtn" data-url="${url}" data-mode="normal">▶︎ Tentative (normal)</button>
+          <button class="playBtn" data-url="${url}" data-mode="reverse">▶︎ “À l’endroit” (reverse)</button>
+        </div>
+        <audio controls src="${url}" style="width:100%; margin-top:8px;"></audio>
+      </div>
+    `;
+  }
+
+  $("results").innerHTML = html;
+
+  $("results").querySelectorAll(".playBtn").forEach((btn) => {
+    btn.addEventListener("click", async () => {
+      const url = btn.getAttribute("data-url");
+      const mode = btn.getAttribute("data-mode");
+      try {
+        if (mode === "normal") {
+          const a = new Audio(url);
+          await a.play();
+          setStatus("Lecture tentative ✅");
+        } else {
+          setStatus("Reverse…");
+          const ab = await fetchArrayBuffer(url);
+          const blob = await reverseAudioToBlob(ab);
+          const a = new Audio(URL.createObjectURL(blob));
+          await a.play();
+          setStatus("Lecture reverse ✅");
+        }
+      } catch (e) {
+        setStatus("Erreur lecture: " + e.message, false);
+      }
+    });
+  });
+}
+
 function renderRoom(room) {
   lastRoom = room;
 
@@ -292,21 +359,17 @@ function renderRoom(room) {
     .map((p) => {
       const me = p.id === playerId ? " (toi)" : "";
       const has = room.audioPlayers.includes(p.id) ? " ✅" : "";
-      return `<li>${p.name}${me}${has}</li>`;
+      return `<li>${escapeHtml(p.name)}${me}${has}</li>`;
     })
     .join("");
 
-  // blocs
   $("seedBlock").style.display = room.phase === "seed" ? "block" : "none";
   $("mimicBlock").style.display = room.phase === "mimic" ? "block" : "none";
   $("resultsBlock").style.display = room.phase === "results" ? "block" : "none";
 
   const isSeedPlayer = room.seedPlayerId === playerId;
+  const lockUi = isRecording;
 
-  // ⚠️ IMPORTANT : ne pas “écraser” les boutons pendant un enregistrement
-  const lockUi = isRecording; // si on enregistre, on laisse setRecordUi gérer
-
-  // Seed phase
   if (room.phase === "seed") {
     const seedName = room.players.find((p) => p.id === room.seedPlayerId)?.name || "Joueur 1";
     $("seedWho").textContent = isSeedPlayer
@@ -325,19 +388,10 @@ function renderRoom(room) {
     }
   }
 
-  // Mimic phase: on propose l'écoute du seed depuis le serveur
   if (room.phase === "mimic") {
-    // le seed ne joue pas en mimic
     if (!lockUi) {
       $("recMine").disabled = isSeedPlayer;
       $("stopMine").disabled = true;
-    }
-
-    // afficher le seed audio si disponible
-    const seedUrl = seedServerUrl(room);
-    if (seedUrl && room.audioPlayers.includes(room.seedPlayerId)) {
-      // On met un lecteur "seed normal" dans seedAudio (dans le bloc seed caché)
-      // et surtout, les boutons play… sont gérés par handlers plus bas.
     }
     if (isSeedPlayer) {
       $("mineControls").style.display = "none";
@@ -346,12 +400,10 @@ function renderRoom(room) {
     }
   }
 
-  // si on sort des phases, on ne wipe pas le seed serveur (sinon pas de réécoute)
-  // On nettoie seulement les previews locales si nécessaire.
+  // clean previews when leaving phases (but don't wipe server audios)
   if (room.phase !== "seed") {
     $("seedControls").style.display = "none";
     pendingSeedBlob = null;
-    // NE PAS vider seedAudio ici: on veut pouvoir réécouter après envoi via serveur
     if (!lockUi) $("stopSeed").disabled = true;
     clearCountdown("seed");
   }
@@ -362,19 +414,13 @@ function renderRoom(room) {
     clearCountdown("mine");
   }
 
-  // Astuce UX : en mimic, si le seed audio est dispo, on le montre directement dans mineBlock
-  if (room.phase === "mimic") {
-    const seedUrl = seedServerUrl(room);
-    if (seedUrl && room.audioPlayers.includes(room.seedPlayerId)) {
-      // petit lecteur seed normal au-dessus des boutons
-      // on l’injecte dans seedWho si tu veux, mais simple : dans mineCountdown si vide
-      // Ici on ne touche pas au HTML, donc on ne crée pas de nouvel élément.
-      // (Les boutons Play gèrent l'écoute.)
-    }
+  // ✅ IMPORTANT: render results
+  if (room.phase === "results") {
+    renderResults(room);
   }
 }
 
-// ---------- polling ----------
+// -------------------- Polling --------------------
 async function poll() {
   if (!currentRoomId) return;
   try {
@@ -397,7 +443,7 @@ function stopPoll() {
   pollTimer = null;
 }
 
-// ---------- actions ----------
+// -------------------- Actions --------------------
 async function joinRoom(roomId) {
   const name = $("name").value.trim() || getName() || "Joueur";
   setName(name);
@@ -413,7 +459,7 @@ async function joinRoom(roomId) {
   startPoll();
 }
 
-// ---------- init ----------
+// -------------------- Init --------------------
 window.addEventListener("load", () => {
   $("apiUrl").value = localStorage.getItem("flippy_api") || "";
   $("name").value = getName();
@@ -421,7 +467,7 @@ window.addEventListener("load", () => {
   setStatus("Prête. Valide l’API puis crée/rejoins une room.");
 });
 
-// ---------- UI handlers ----------
+// -------------------- UI Handlers --------------------
 $("saveName").onclick = () => {
   const n = $("name").value.trim();
   if (!n) return setStatus("Mets un pseudo 🙂", false);
@@ -471,7 +517,7 @@ $("joinRoom").onclick = async () => {
   }
 };
 
-// ----- Seed recording -----
+// ---- Seed recording ----
 $("recSeed").onclick = async () => {
   try {
     setStatus("Enregistrement seed…");
@@ -479,9 +525,7 @@ $("recSeed").onclick = async () => {
   } catch {}
 };
 
-$("stopSeed").onclick = () => {
-  stopRecording("seed");
-};
+$("stopSeed").onclick = () => stopRecording("seed");
 
 $("redoSeed").onclick = () => {
   pendingSeedBlob = null;
@@ -493,12 +537,12 @@ $("redoSeed").onclick = () => {
 $("sendSeed").onclick = async () => {
   try {
     if (!currentRoomId) return setStatus("Pas de room", false);
-    if (!pendingSeedBlob) return setStatus("Aucun enregistrement à envoyer", false);
+    if (!pendingSeedBlob) return setStatus("Aucun seed à envoyer", false);
 
     setStatus("Upload seed…");
     const out = await uploadAudio(currentRoomId, pendingSeedBlob);
 
-    // Après envoi : on affiche la version serveur (réécoutable)
+    // show server version
     const url = seedServerUrl(out.room);
     if (url) attachAudio($("seedAudio"), url, "Seed (serveur)");
 
@@ -511,7 +555,7 @@ $("sendSeed").onclick = async () => {
   }
 };
 
-// ----- Mimic recording -----
+// ---- Mimic recording ----
 $("recMine").onclick = async () => {
   try {
     setStatus("Enregistrement tentative…");
@@ -519,9 +563,7 @@ $("recMine").onclick = async () => {
   } catch {}
 };
 
-$("stopMine").onclick = () => {
-  stopRecording("mine");
-};
+$("stopMine").onclick = () => stopRecording("mine");
 
 $("redoMine").onclick = () => {
   pendingMineBlob = null;
@@ -533,12 +575,12 @@ $("redoMine").onclick = () => {
 $("sendMine").onclick = async () => {
   try {
     if (!currentRoomId) return setStatus("Pas de room", false);
-    if (!pendingMineBlob) return setStatus("Aucun enregistrement à envoyer", false);
+    if (!pendingMineBlob) return setStatus("Aucune tentative à envoyer", false);
 
     setStatus("Upload tentative…");
     const out = await uploadAudio(currentRoomId, pendingMineBlob);
 
-    // on garde un lecteur serveur pour ta tentative aussi
+    // show server version
     const base = apiBase();
     const url = `${base}/room/${currentRoomId}/audio/${playerId}`;
     attachAudio($("mineAudio"), url, "Ta tentative (serveur)");
@@ -552,11 +594,10 @@ $("sendMine").onclick = async () => {
   }
 };
 
-// ----- Play seed buttons (normal / reversed) -----
+// ---- Play seed ----
 $("playSeedNormal").onclick = async () => {
   try {
-    const room = lastRoom;
-    const url = seedServerUrl(room);
+    const url = seedServerUrl(lastRoom);
     if (!url) return setStatus("Seed introuvable", false);
     const a = new Audio(url);
     await a.play();
@@ -568,10 +609,8 @@ $("playSeedNormal").onclick = async () => {
 
 $("playSeedReversed").onclick = async () => {
   try {
-    const room = lastRoom;
-    const url = seedServerUrl(room);
+    const url = seedServerUrl(lastRoom);
     if (!url) return setStatus("Seed introuvable", false);
-
     setStatus("Reverse…");
     const ab = await fetchArrayBuffer(url);
     const blob = await reverseAudioToBlob(ab);
@@ -583,15 +622,16 @@ $("playSeedReversed").onclick = async () => {
   }
 };
 
-// Reset
+// ---- Reset ----
 $("reset").onclick = async () => {
   try {
-    const { room } = await apiJson(`/room/${currentRoomId}/reset`, {
+    await apiJson(`/room/${currentRoomId}/reset`, {
       method: "POST",
       body: JSON.stringify({}),
     });
     setStatus("Room reset ✅");
-    renderRoom(room);
+    // re-join to relaunch seed automatically if 2+ players
+    await joinRoom(currentRoomId);
   } catch (e) {
     setStatus("Reset error: " + e.message, false);
   }
