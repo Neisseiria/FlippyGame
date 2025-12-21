@@ -5,10 +5,11 @@
   <meta name="viewport" content="width=device-width,initial-scale=1" />
   <title>Flippy Game (prototype)</title>
   <link rel="stylesheet" href="style.css" />
-
 </head>
+
 <body>
   <h1>Flippy Game (prototype)</h1>
+
   <div class="box">
     <div class="row">
       <label>Pseudo: <input id="name" placeholder="Océane" /></label>
@@ -27,7 +28,7 @@
       <input id="apiUrl" style="min-width:320px" />
       <button id="saveApi">OK</button>
     </div>
-   <div class="muted">Astuce: mets l’URL Render ici, ex: <code>https://ton-service.onrender.com</code></div>
+    <div class="muted">Astuce: mets l’URL Render ici, ex: <code>https://ton-service.onrender.com</code></div>
 
     <div id="status" class="muted" style="margin-top:10px;"></div>
   </div>
@@ -44,8 +45,19 @@
     <div id="seedBlock" style="display:none;">
       <h3>Phase Seed (joueur 1)</h3>
       <p id="seedWho"></p>
-      <button id="recSeed">Enregistrer 5 secondes</button>
+
+      <div class="row">
+        <button id="recSeed">🎙️ Démarrer</button>
+        <button id="stopSeed" disabled>⏹ Stop</button>
+      </div>
+
+      <div id="seedCountdown" class="muted" style="margin-top:8px;"></div>
       <div id="seedAudio"></div>
+
+      <div class="row" id="seedControls" style="display:none;">
+        <button id="sendSeed">Envoyer</button>
+        <button id="redoSeed" type="button">Recommencer</button>
+      </div>
     </div>
 
     <div id="mimicBlock" style="display:none;">
@@ -57,8 +69,18 @@
         <button id="playSeedNormal">▶︎ Écouter normal</button>
       </div>
 
-      <button id="recMine">Enregistrer ma tentative (5s)</button>
+      <div class="row">
+        <button id="recMine">🎙️ Démarrer</button>
+        <button id="stopMine" disabled>⏹ Stop</button>
+      </div>
+
+      <div id="mineCountdown" class="muted" style="margin-top:8px;"></div>
       <div id="mineAudio"></div>
+
+      <div class="row" id="mineControls" style="display:none;">
+        <button id="sendMine">Envoyer</button>
+        <button id="redoMine" type="button">Recommencer</button>
+      </div>
     </div>
 
     <div id="resultsBlock" style="display:none;">
@@ -69,387 +91,8 @@
     </div>
   </div>
 
-<script>
-  // ---------- Storage ----------
-  const $ = (id) => document.getElementById(id);
-
-  const playerId = localStorage.getItem("flippy_playerId") || crypto.randomUUID();
-  localStorage.setItem("flippy_playerId", playerId);
-
-  function setStatus(msg, ok=true) {
-    $("status").innerHTML = ok ? `<span class="good">${msg}</span>` : `<span class="bad">${msg}</span>`;
-  }
-
-  function apiBase() {
-    return localStorage.getItem("flippy_api") || $("apiUrl").value.trim();
-  }
-
-  function setApi(url) {
-    localStorage.setItem("flippy_api", url.replace(/\/+$/,""));
-    $("apiUrl").value = localStorage.getItem("flippy_api");
-  }
-
-  function getName() {
-    return localStorage.getItem("flippy_name") || "";
-  }
-  function setName(n) {
-    localStorage.setItem("flippy_name", n);
-  }
-
-  // ---------- Audio helpers ----------
-  async function record5s() {
-    const stream = await navigator.mediaDevices.getUserMedia({ audio: true });
-    const rec = new MediaRecorder(stream, { mimeType: "audio/webm" });
-    const chunks = [];
-    rec.ondataavailable = e => chunks.push(e.data);
-
-    rec.start();
-    await new Promise(r => setTimeout(r, 5000));
-    rec.stop();
-
-    const blob = await new Promise((resolve) => {
-      rec.onstop = () => resolve(new Blob(chunks, { type: "audio/webm" }));
-    });
-
-    stream.getTracks().forEach(t => t.stop());
-    return blob;
-  }
-
-  async function fetchArrayBuffer(url) {
-    const res = await fetch(url);
-    if (!res.ok) throw new Error("Fetch audio failed");
-    return await res.arrayBuffer();
-  }
-
-  async function reverseAudioToBlob(arrayBuffer) {
-    const ctx = new (window.AudioContext || window.webkitAudioContext)();
-    const audioBuffer = await ctx.decodeAudioData(arrayBuffer.slice(0));
-
-    // reverse in place
-    for (let ch = 0; ch < audioBuffer.numberOfChannels; ch++) {
-      Array.prototype.reverse.call(audioBuffer.getChannelData(ch));
-    }
-
-    // Render to WAV (most compatible for playback)
-    const wavBlob = audioBufferToWavBlob(audioBuffer);
-    return wavBlob;
-  }
-
-  function audioBufferToWavBlob(buffer) {
-    const numCh = buffer.numberOfChannels;
-    const sampleRate = buffer.sampleRate;
-    const length = buffer.length;
-    const bytesPerSample = 2;
-    const blockAlign = numCh * bytesPerSample;
-    const byteRate = sampleRate * blockAlign;
-    const dataSize = length * blockAlign;
-    const bufferSize = 44 + dataSize;
-
-    const ab = new ArrayBuffer(bufferSize);
-    const view = new DataView(ab);
-
-    function writeString(offset, str) {
-      for (let i=0;i<str.length;i++) view.setUint8(offset+i, str.charCodeAt(i));
-    }
-
-    // RIFF header
-    writeString(0, "RIFF");
-    view.setUint32(4, 36 + dataSize, true);
-    writeString(8, "WAVE");
-
-    // fmt
-    writeString(12, "fmt ");
-    view.setUint32(16, 16, true); // PCM chunk size
-    view.setUint16(20, 1, true);  // PCM
-    view.setUint16(22, numCh, true);
-    view.setUint32(24, sampleRate, true);
-    view.setUint32(28, byteRate, true);
-    view.setUint16(32, blockAlign, true);
-    view.setUint16(34, 16, true); // bits
-
-    // data
-    writeString(36, "data");
-    view.setUint32(40, dataSize, true);
-
-    let offset = 44;
-    for (let i=0;i<length;i++) {
-      for (let ch=0; ch<numCh; ch++) {
-        let sample = buffer.getChannelData(ch)[i];
-        sample = Math.max(-1, Math.min(1, sample));
-        view.setInt16(offset, sample < 0 ? sample * 0x8000 : sample * 0x7FFF, true);
-        offset += 2;
-      }
-    }
-    return new Blob([ab], { type: "audio/wav" });
-  }
-
-  function attachAudio(el, blobOrUrl, label) {
-    const url = typeof blobOrUrl === "string" ? blobOrUrl : URL.createObjectURL(blobOrUrl);
-    el.innerHTML = `<div class="muted">${label}</div><audio controls src="${url}"></audio>`;
-  }
-
-  // ---------- API ----------
-  async function api(path, opts={}) {
-    const base = apiBase();
-    if (!base) throw new Error("API URL manquante");
-    const res = await fetch(base + path, {
-      headers: { "Content-Type": "application/json", ...(opts.headers||{}) },
-      ...opts
-    });
-    const json = await res.json().catch(()=>null);
-    if (!res.ok) throw new Error(json?.error || "API error");
-    return json;
-  }
-
-  async function uploadAudio(roomId, blob) {
-    const base = apiBase();
-    const fd = new FormData();
-    fd.append("playerId", playerId);
-    fd.append("audio", blob, "clip.webm");
-    const res = await fetch(base + `/room/${roomId}/audio`, { method:"POST", body: fd });
-    const json = await res.json().catch(()=>null);
-    if (!res.ok) throw new Error(json?.error || "Upload error");
-    return json;
-  }
-
-  // ---------- Game state ----------
-  let currentRoomId = null;
-  let pollTimer = null;
-  let lastRoom = null;
-
-  function renderRoom(room) {
-    lastRoom = room;
-    $("game").style.display = "block";
-    $("roomLabel").textContent = currentRoomId;
-    $("phaseLine").textContent = `Phase: ${room.phase} | Seed: ${room.seedPlayerId || "?"} | Audios: ${room.audioPlayers.length}/${room.players.length}`;
-
-    $("players").innerHTML = room.players.map(p => {
-      const me = p.id === playerId ? " (toi)" : "";
-      const has = room.audioPlayers.includes(p.id) ? " ✅" : "";
-      return `<li>${p.name}${me}${has}</li>`;
-    }).join("");
-
-    const isSeed = room.seedPlayerId === playerId;
-
-    // Blocks visibility
-    $("seedBlock").style.display = room.phase === "seed" ? "block" : "none";
-    $("mimicBlock").style.display = room.phase === "mimic" ? "block" : "none";
-    $("resultsBlock").style.display = room.phase === "results" ? "block" : "none";
-
-    // Seed block
-    if (room.phase === "seed") {
-      const seedName = room.players.find(p => p.id === room.seedPlayerId)?.name || "Joueur 1";
-      $("seedWho").textContent = isSeed
-        ? "C’est toi le seed. Enregistre 5 secondes."
-        : `C’est ${seedName} qui doit enregistrer. Toi tu observes (c’est un vrai sport).`;
-      $("recSeed").disabled = !isSeed;
-    }
-
-    // Mimic block
-    if (room.phase === "mimic") {
-      $("recMine").disabled = isSeed; // le seed ne s'enregistre pas en mimic (option simple)
-      if (isSeed) $("mineAudio").innerHTML = `<div class="muted">Tu es seed. Laisse les autres se ridiculiser en paix.</div>`;
-    }
-
-    // Results
-    if (room.phase === "results") {
-      renderResults(room);
-    }
-  }
-
-  async function renderResults(room) {
-    const base = apiBase();
-    const seedUrl = `${base}/room/${currentRoomId}/audio/${room.seedPlayerId}`;
-
-    let html = `<div class="box"><b>Seed (original)</b><div id="seedRes"></div></div>`;
-    for (const p of room.players) {
-      if (p.id === room.seedPlayerId) continue;
-      const url = `${base}/room/${currentRoomId}/audio/${p.id}`;
-      html += `
-        <div class="box">
-          <b>${p.name}</b>
-          <div class="row">
-            <button data-play="${url}" data-mode="normal">▶︎ Écouter sa tentative (normal)</button>
-            <button data-play="${url}" data-mode="reversedToNormal">▶︎ Remettre sa tentative “à l’endroit” (reverse)</button>
-          </div>
-        </div>
-      `;
-    }
-    $("results").innerHTML = html;
-
-    // Seed audio block
-    const seedEl = $("seedRes");
-    attachAudio(seedEl, seedUrl, "Audio original (tel quel)");
-
-    // Buttons
-    $("results").querySelectorAll("button[data-play]").forEach(btn => {
-      btn.addEventListener("click", async () => {
-        const url = btn.getAttribute("data-play");
-        const mode = btn.getAttribute("data-mode");
-        try {
-          setStatus("Traitement audio…");
-          if (mode === "normal") {
-            const a = new Audio(url);
-            await a.play();
-            setStatus("Lecture.");
-          } else {
-            const ab = await fetchArrayBuffer(url);
-            const blob = await reverseAudioToBlob(ab);
-            const a = new Audio(URL.createObjectURL(blob));
-            await a.play();
-            setStatus("Lecture (reverse).");
-          }
-        } catch (e) {
-          setStatus("Erreur audio: " + e.message, false);
-        }
-      });
-    });
-  }
-
-  async function poll() {
-    if (!currentRoomId) return;
-    try {
-      const { room } = await api(`/room/${currentRoomId}`);
-      renderRoom(room);
-    } catch (e) {
-      setStatus("Polling error: " + e.message, false);
-      stopPoll();
-    }
-  }
-
-  function startPoll() {
-    stopPoll();
-    poll();
-    pollTimer = setInterval(poll, 1500);
-  }
-
-  function stopPoll() {
-    if (pollTimer) clearInterval(pollTimer);
-    pollTimer = null;
-  }
-
-  // ---------- UI events ----------
-  window.addEventListener("load", () => {
-    $("apiUrl").value = localStorage.getItem("flippy_api") || "";
-    $("name").value = getName();
-    $("me").textContent = `playerId: ${playerId.slice(0,8)}…`;
-  });
-
-  $("saveApi").onclick = () => {
-    const url = $("apiUrl").value.trim();
-    if (!url) return setStatus("Mets une API URL", false);
-    setApi(url);
-    setStatus("API enregistrée ✅");
-  };
-
-  $("saveName").onclick = async () => {
-    const n = $("name").value.trim();
-    if (!n) return setStatus("Mets un pseudo", false);
-    setName(n);
-    setStatus("Pseudo enregistré ✅");
-  };
-
-  $("createRoom").onclick = async () => {
-    try {
-      if (!getName()) setName($("name").value.trim() || "Joueur");
-      const { roomId } = await api("/room", { method: "POST", body: JSON.stringify({}) });
-      $("roomId").value = roomId;
-      setStatus("Room créée: " + roomId);
-    } catch (e) {
-      setStatus(e.message, false);
-    }
-  };
-
-  $("joinRoom").onclick = async () => {
-    try {
-      const roomId = $("roomId").value.trim().toUpperCase();
-      if (!roomId) return setStatus("Entre un code room", false);
-      const name = $("name").value.trim() || getName() || "Joueur";
-      setName(name);
-
-      const { room } = await api(`/room/${roomId}/join`, {
-        method: "POST",
-        body: JSON.stringify({ name, playerId })
-      });
-
-      currentRoomId = roomId;
-      setStatus("Rejoint ✅");
-      startPoll();
-      renderRoom(room);
-    } catch (e) {
-      setStatus(e.message, false);
-    }
-  };
-
-  $("recSeed").onclick = async () => {
-    try {
-      setStatus("Enregistrement 5s…");
-      const blob = await record5s();
-      setStatus("Upload…");
-      const out = await uploadAudio(currentRoomId, blob);
-      setStatus("Seed envoyé ✅");
-      // petit retour audio local
-      attachAudio($("seedAudio"), blob, "Ton enregistrement (local)");
-      renderRoom(out.room);
-    } catch (e) {
-      setStatus(e.message, false);
-    }
-  };
-
-  $("playSeedReversed").onclick = async () => {
-    try {
-      const base = apiBase();
-      const seedId = lastRoom?.seedPlayerId;
-      if (!seedId) return setStatus("Seed introuvable", false);
-      const url = `${base}/room/${currentRoomId}/audio/${seedId}`;
-      setStatus("Traitement reverse…");
-      const ab = await fetchArrayBuffer(url);
-      const blob = await reverseAudioToBlob(ab);
-      const a = new Audio(URL.createObjectURL(blob));
-      await a.play();
-      setStatus("Lecture seed (reverse) ✅");
-    } catch (e) {
-      setStatus("Erreur: " + e.message, false);
-    }
-  };
-
-  $("playSeedNormal").onclick = async () => {
-    try {
-      const base = apiBase();
-      const seedId = lastRoom?.seedPlayerId;
-      if (!seedId) return setStatus("Seed introuvable", false);
-      const url = `${base}/room/${currentRoomId}/audio/${seedId}`;
-      const a = new Audio(url);
-      await a.play();
-      setStatus("Lecture seed (normal) ✅");
-    } catch (e) {
-      setStatus("Erreur: " + e.message, false);
-    }
-  };
-
-  $("recMine").onclick = async () => {
-    try {
-      setStatus("Enregistrement 5s…");
-      const blob = await record5s();
-      setStatus("Upload…");
-      const out = await uploadAudio(currentRoomId, blob);
-      setStatus("Tentative envoyée ✅");
-      attachAudio($("mineAudio"), blob, "Ta tentative (local)");
-      renderRoom(out.room);
-    } catch (e) {
-      setStatus(e.message, false);
-    }
-  };
-
-  $("reset").onclick = async () => {
-    try {
-      const { room } = await api(`/room/${currentRoomId}/reset`, { method:"POST", body: JSON.stringify({}) });
-      setStatus("Room reset ✅");
-      renderRoom(room);
-    } catch (e) {
-      setStatus(e.message, false);
-    }
-  };
-</script>
+  <script>
+    // ton JS ici (on le modifie juste après)
+  </script>
 </body>
 </html>
