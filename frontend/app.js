@@ -1,6 +1,6 @@
 const $ = (id) => document.getElementById(id);
 
-// --- ID joueur (stable par navigateur)
+// --- ID joueur (stable)
 const playerId = localStorage.getItem("flippy_playerId") || crypto.randomUUID();
 localStorage.setItem("flippy_playerId", playerId);
 
@@ -8,6 +8,19 @@ localStorage.setItem("flippy_playerId", playerId);
 let currentRoomId = null;
 let pollTimer = null;
 let lastRoom = null;
+
+// pending blobs (preview avant envoi)
+let pendingSeedBlob = null;
+let pendingMineBlob = null;
+
+// recorder state
+let recStream = null;
+let recMediaRecorder = null;
+let recChunks = [];
+let recTimer = null;
+let recStartTs = 0;
+let recAutoStopTimeout = null;
+let recMode = null; // "seed" | "mine"
 
 // ---------- helpers ----------
 function setStatus(msg, ok = true) {
@@ -17,7 +30,9 @@ function setStatus(msg, ok = true) {
 }
 
 function apiBase() {
-  return (localStorage.getItem("flippy_api") || $("apiUrl")?.value || "").trim().replace(/\/+$/, "");
+  return (localStorage.getItem("flippy_api") || $("apiUrl")?.value || "")
+    .trim()
+    .replace(/\/+$/, "");
 }
 
 function setApi(url) {
@@ -53,15 +68,158 @@ async function pingApi() {
   return txt || "OK";
 }
 
+function attachAudio(el, blobOrUrl, label = "Preview") {
+  const url = typeof blobOrUrl === "string" ? blobOrUrl : URL.createObjectURL(blobOrUrl);
+  el.innerHTML = `<div class="muted">${label}</div><audio controls src="${url}"></audio>`;
+}
+
+async function uploadAudio(roomId, blob) {
+  const base = apiBase();
+  const fd = new FormData();
+  fd.append("playerId", playerId);
+  fd.append("audio", blob, "clip.webm");
+
+  const res = await fetch(base + `/room/${roomId}/audio`, {
+    method: "POST",
+    body: fd,
+  });
+  const json = await res.json().catch(() => null);
+  if (!res.ok) throw new Error(json?.error || "Upload error");
+  return json; // { room }
+}
+
+// ---------- recording ----------
+function setRecordUi(mode, isRecording) {
+  if (mode === "seed") {
+    $("recSeed").disabled = isRecording;
+    $("stopSeed").disabled = !isRecording;
+  } else if (mode === "mine") {
+    $("recMine").disabled = isRecording;
+    $("stopMine").disabled = !isRecording;
+  }
+}
+
+function setCountdown(mode, text) {
+  if (mode === "seed") $("seedCountdown").textContent = text;
+  if (mode === "mine") $("mineCountdown").textContent = text;
+}
+
+function clearCountdown(mode) {
+  setCountdown(mode, "");
+}
+
+function stopIfRecording() {
+  try {
+    if (recMediaRecorder && recMediaRecorder.state !== "inactive") recMediaRecorder.stop();
+  } catch {}
+  try {
+    if (recStream) recStream.getTracks().forEach((t) => t.stop());
+  } catch {}
+  recStream = null;
+  recMediaRecorder = null;
+  recChunks = [];
+  recMode = null;
+
+  if (recTimer) clearInterval(recTimer);
+  recTimer = null;
+
+  if (recAutoStopTimeout) clearTimeout(recAutoStopTimeout);
+  recAutoStopTimeout = null;
+}
+
+async function startRecording(mode) {
+  // sécurité
+  stopIfRecording();
+
+  recMode = mode;
+
+  try {
+    recStream = await navigator.mediaDevices.getUserMedia({ audio: true });
+  } catch (e) {
+    setStatus("Micro indisponible (autorisation ? micro branché ?) ❌", false);
+    throw e;
+  }
+
+  // certains navigateurs n'aiment pas un mimeType forcé, donc on laisse par défaut
+  recChunks = [];
+  recMediaRecorder = new MediaRecorder(recStream);
+
+  recMediaRecorder.ondataavailable = (e) => {
+    if (e.data && e.data.size > 0) recChunks.push(e.data);
+  };
+
+  recMediaRecorder.onstop = () => {
+    const blob = new Blob(recChunks, { type: "audio/webm" });
+
+    if (mode === "seed") {
+      pendingSeedBlob = blob;
+      attachAudio($("seedAudio"), blob, "Preview (local)");
+      $("seedControls").style.display = "flex";
+      setStatus("Preview prête. Tu peux Envoyer ✅");
+    } else {
+      pendingMineBlob = blob;
+      attachAudio($("mineAudio"), blob, "Preview (local)");
+      $("mineControls").style.display = "flex";
+      setStatus("Preview prête. Tu peux Envoyer ✅");
+    }
+
+    clearCountdown(mode);
+    setRecordUi(mode, false);
+
+    // cleanup stream
+    try {
+      if (recStream) recStream.getTracks().forEach((t) => t.stop());
+    } catch {}
+    recStream = null;
+    recMediaRecorder = null;
+    recChunks = [];
+    recMode = null;
+  };
+
+  // start
+  recStartTs = Date.now();
+  setRecordUi(mode, true);
+
+  // timer UI
+  setCountdown(mode, "🎙️ 0.0s");
+  recTimer = setInterval(() => {
+    const s = (Date.now() - recStartTs) / 1000;
+    setCountdown(mode, `🎙️ ${s.toFixed(1)}s (max 5.0)`);
+  }, 100);
+
+  recMediaRecorder.start();
+
+  // auto-stop à 5s
+  recAutoStopTimeout = setTimeout(() => {
+    try {
+      if (recMediaRecorder && recMediaRecorder.state !== "inactive") recMediaRecorder.stop();
+    } catch {}
+  }, 5000);
+}
+
+function stopRecording(mode) {
+  if (!recMediaRecorder) return;
+  if (recMode !== mode) return;
+
+  try {
+    if (recMediaRecorder.state !== "inactive") recMediaRecorder.stop();
+  } catch {}
+  if (recTimer) clearInterval(recTimer);
+  recTimer = null;
+  if (recAutoStopTimeout) clearTimeout(recAutoStopTimeout);
+  recAutoStopTimeout = null;
+
+  setCountdown(mode, "⏹️ Stop…");
+}
+
 // ---------- render ----------
 function renderRoom(room) {
   lastRoom = room;
 
   $("game").style.display = "block";
   $("roomLabel").textContent = currentRoomId || "";
-  $("phaseLine").textContent = `Phase: ${room.phase} | Seed: ${room.seedPlayerId ? room.seedPlayerId.slice(0, 6) + "…" : "?"} | Audios: ${room.audioPlayers.length}/${room.players.length}`;
+  $("phaseLine").textContent = `Phase: ${room.phase} | Audios: ${room.audioPlayers.length}/${room.players.length}`;
 
-  // joueurs
   $("players").innerHTML = room.players
     .map((p) => {
       const me = p.id === playerId ? " (toi)" : "";
@@ -70,18 +228,56 @@ function renderRoom(room) {
     })
     .join("");
 
-  // blocs (pour l’instant on affiche juste le lobby/seed/mimic/results)
+  // blocs
   $("seedBlock").style.display = room.phase === "seed" ? "block" : "none";
   $("mimicBlock").style.display = room.phase === "mimic" ? "block" : "none";
   $("resultsBlock").style.display = room.phase === "results" ? "block" : "none";
 
-  // message seed
+  const isSeed = room.seedPlayerId === playerId;
+
+  // Seed phase
   if (room.phase === "seed") {
     const seedName = room.players.find((p) => p.id === room.seedPlayerId)?.name || "Joueur 1";
-    const isSeed = room.seedPlayerId === playerId;
     $("seedWho").textContent = isSeed
-      ? "C’est toi le seed. Enregistre puis envoie."
-      : `C’est ${seedName} qui enregistre. Toi, tu observes (et tu juges intérieurement).`;
+      ? "C’est toi le seed. Enregistre, écoute, puis envoie."
+      : `C’est ${seedName} qui enregistre. Toi tu attends.`;
+
+    // le seed seul peut enregistrer
+    $("recSeed").disabled = !isSeed;
+    $("stopSeed").disabled = true;
+    if (!isSeed) {
+      $("seedControls").style.display = "none";
+      pendingSeedBlob = null;
+      $("seedAudio").innerHTML = "";
+    }
+  }
+
+  // Mimic phase
+  if (room.phase === "mimic") {
+    // le seed ne joue pas en mimic
+    $("recMine").disabled = isSeed;
+    $("stopMine").disabled = true;
+
+    if (isSeed) {
+      $("mineControls").style.display = "none";
+      pendingMineBlob = null;
+      $("mineAudio").innerHTML = `<div class="muted">Tu es seed. Laisse les autres faire.</div>`;
+    }
+  }
+
+  // si on sort des phases, on nettoie les previews
+  if (room.phase !== "seed") {
+    $("seedControls").style.display = "none";
+    pendingSeedBlob = null;
+    $("seedAudio").innerHTML = "";
+    $("stopSeed").disabled = true;
+  }
+  if (room.phase !== "mimic") {
+    $("mineControls").style.display = "none";
+    pendingMineBlob = null;
+    // ne wipe pas systématiquement mineAudio en results (ça peut servir), mais ok simple :
+    if (room.phase !== "results") $("mineAudio").innerHTML = "";
+    $("stopMine").disabled = true;
   }
 }
 
@@ -126,13 +322,11 @@ async function joinRoom(roomId) {
 
 // ---------- init ----------
 window.addEventListener("load", () => {
-  // hydrate champs
   $("apiUrl").value = localStorage.getItem("flippy_api") || "";
   $("name").value = getName();
   $("me").textContent = `playerId: ${playerId.slice(0, 8)}…`;
 
-  // si tu veux, petit message
-  setStatus("Prête. Renseigne l’API puis crée/rejoins une room.");
+  setStatus("Prête. Valide l’API puis crée/rejoins une room.");
 });
 
 // ---------- UI handlers ----------
@@ -160,7 +354,6 @@ $("createRoom").onclick = async () => {
   try {
     if (!apiBase()) return setStatus("Valide l’API d’abord 👇", false);
 
-    // si pseudo vide, on sauvegarde un fallback
     const n = $("name").value.trim() || getName() || "Joueur";
     $("name").value = n;
     setName(n);
@@ -169,8 +362,7 @@ $("createRoom").onclick = async () => {
     $("roomId").value = roomId;
     setStatus("Room créée ✅ " + roomId);
 
-    // ✅ IMPORTANT : on rejoint tout de suite, sinon aucun joueur n'est ajouté
-    await joinRoom(roomId);
+    await joinRoom(roomId); // auto-join
   } catch (e) {
     setStatus("Create room error: " + e.message, false);
   }
@@ -186,5 +378,93 @@ $("joinRoom").onclick = async () => {
     await joinRoom(roomId);
   } catch (e) {
     setStatus("Join error: " + e.message, false);
+  }
+};
+
+// ----- recording buttons -----
+$("recSeed").onclick = async () => {
+  try {
+    $("seedControls").style.display = "none";
+    $("seedAudio").innerHTML = "";
+    pendingSeedBlob = null;
+    setStatus("Enregistrement seed…");
+    await startRecording("seed");
+  } catch (e) {
+    // déjà status dans startRecording
+  }
+};
+
+$("stopSeed").onclick = () => {
+  stopRecording("seed");
+};
+
+$("redoSeed").onclick = () => {
+  pendingSeedBlob = null;
+  $("seedAudio").innerHTML = "";
+  $("seedControls").style.display = "none";
+  setStatus("OK, refais un seed 😄");
+};
+
+$("sendSeed").onclick = async () => {
+  try {
+    if (!currentRoomId) return setStatus("Pas de room", false);
+    if (!pendingSeedBlob) return setStatus("Aucun enregistrement à envoyer", false);
+
+    setStatus("Upload seed…");
+    const out = await uploadAudio(currentRoomId, pendingSeedBlob);
+    pendingSeedBlob = null;
+    $("seedControls").style.display = "none";
+    setStatus("Seed envoyé ✅");
+    renderRoom(out.room);
+  } catch (e) {
+    setStatus("Send seed error: " + e.message, false);
+  }
+};
+
+$("recMine").onclick = async () => {
+  try {
+    $("mineControls").style.display = "none";
+    $("mineAudio").innerHTML = "";
+    pendingMineBlob = null;
+    setStatus("Enregistrement tentative…");
+    await startRecording("mine");
+  } catch (e) {}
+};
+
+$("stopMine").onclick = () => {
+  stopRecording("mine");
+};
+
+$("redoMine").onclick = () => {
+  pendingMineBlob = null;
+  $("mineAudio").innerHTML = "";
+  $("mineControls").style.display = "none";
+  setStatus("On efface, on refait 😄");
+};
+
+$("sendMine").onclick = async () => {
+  try {
+    if (!currentRoomId) return setStatus("Pas de room", false);
+    if (!pendingMineBlob) return setStatus("Aucun enregistrement à envoyer", false);
+
+    setStatus("Upload tentative…");
+    const out = await uploadAudio(currentRoomId, pendingMineBlob);
+    pendingMineBlob = null;
+    $("mineControls").style.display = "none";
+    setStatus("Tentative envoyée ✅");
+    renderRoom(out.room);
+  } catch (e) {
+    setStatus("Send error: " + e.message, false);
+  }
+};
+
+// Reset
+$("reset").onclick = async () => {
+  try {
+    const { room } = await apiJson(`/room/${currentRoomId}/reset`, { method: "POST", body: JSON.stringify({}) });
+    setStatus("Room reset ✅");
+    renderRoom(room);
+  } catch (e) {
+    setStatus("Reset error: " + e.message, false);
   }
 };
