@@ -507,7 +507,8 @@ async function joinRoom(roomId) {
 window.addEventListener("load", () => {
   $("apiUrl").value = localStorage.getItem("flippy_api") || "";
   $("name").value = getName();
-  $("me").textContent = `playerId: ${playerId.slice(0, 8)}…`;
+  // Ne pas afficher le playerId dans l'UI (vie privée / propreté)
+  $("me").textContent = "";
   setStatus("Prête. Valide l’API puis crée/rejoins une room.");
 });
 
